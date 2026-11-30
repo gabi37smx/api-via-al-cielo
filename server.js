@@ -23,6 +23,8 @@ async function main() {
   await cliente.connect();
   const coleccion = cliente.db("via_al_cielo").collection("ranking");
   await coleccion.createIndex({ p: -1, t: 1 });
+  // El ranking del 3D (j: "3d") va aparte: también ordenado por él.
+  await coleccion.createIndex({ j: 1, p: -1, t: 1 });
   const servidor = crearApp({ coleccion, secreto, origenes });
   servidor.listen(puerto, "0.0.0.0", () => {
     console.log("API del ranking escuchando en el puerto " + puerto);
