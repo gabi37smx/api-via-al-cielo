@@ -6,6 +6,10 @@
        GET  /api/ranking  → top 10 [{ n, p, s, t }]
        GET  /api/inicio   → token de partida (el juego lo pide al empezar a jugar)
        POST /api/ranking  → guarda { n, p, s, tk } si pasa todas las validaciones
+   - Dos rankings: el del juego 2D (como siempre) y el del 3D, aparte
+     (Vía al Cielo 3D, decisión 070 de su diseño). El del 3D se pide con
+     ?juego=3d y se guarda con { ..., j: "3d" }; sin eso, el del 2D (las
+     puntuaciones de antes no llevan j: son todas del 2D).
    ============================================================================ */
 const http = require("http");
 const crypto = require("crypto");
@@ -94,8 +98,13 @@ function crearApp({ coleccion, secreto, origenes = [], ahora = () => Date.now() 
     });
   }
 
-  async function topRanking() {
-    const docs = await coleccion.find({}, { projection: { _id: 0, n: 1, p: 1, s: 1, t: 1 } })
+  /** "3d" si lo pide el juego 3D; si no, "2d" (el de siempre). */
+  function juegoDe(valor) { return valor === "3d" ? "3d" : "2d"; }
+  /** Las del 3D llevan j: "3d"; las del 2D, nada (las de antes) o cualquier otra cosa. */
+  function filtroDe(juego) { return juego === "3d" ? { j: "3d" } : { j: { $ne: "3d" } }; }
+
+  async function topRanking(juego = "2d") {
+    const docs = await coleccion.find(filtroDe(juego), { projection: { _id: 0, n: 1, p: 1, s: 1, t: 1 } })
       .sort({ p: -1, t: 1 }).limit(TAM_RANKING).toArray();
     return docs.map((d) => ({ n: d.n, p: d.p, s: d.s, t: d.t instanceof Date ? d.t.getTime() : Number(d.t) || 0 }));
   }
@@ -107,6 +116,7 @@ function crearApp({ coleccion, secreto, origenes = [], ahora = () => Date.now() 
     catch (e) { return responder(req, res, e.grande ? 413 : 400, { error: e.grande ? "cuerpo_grande" : "json_invalido" }); }
     if (!datos || typeof datos !== "object" || Array.isArray(datos)) return responder(req, res, 400, { error: "json_invalido" });
 
+    const juego = juegoDe(datos.j);
     const n = typeof datos.n === "string" ? datos.n.trim().toUpperCase() : "";
     const p = datos.p, s = datos.s;
     if (!RE_NOMBRE.test(n)) return responder(req, res, 400, { error: "nombre_invalido" });
@@ -124,20 +134,21 @@ function crearApp({ coleccion, secreto, origenes = [], ahora = () => Date.now() 
     if (p > VEL_MAX_M_S * ((t - tk.ts) / 1000) + HOLGURA_M) return responder(req, res, 400, { error: "puntuacion_imposible" });
 
     tokensUsados.set(tk.nonce, tk.ts + TOKEN_VIDA_MS);
-    await coleccion.insertOne({ n, p, s, t: new Date(t) });
-    return responder(req, res, 200, { ok: true, ranking: await topRanking() });
+    await coleccion.insertOne(juego === "3d" ? { n, p, s, t: new Date(t), j: "3d" } : { n, p, s, t: new Date(t) });
+    return responder(req, res, 200, { ok: true, ranking: await topRanking(juego) });
   }
 
   return http.createServer(async (req, res) => {
     try {
-      const ruta = (req.url || "/").split("?")[0];
+      const [ruta, consulta = ""] = (req.url || "/").split("?");
+      const juego = juegoDe(new URLSearchParams(consulta).get("juego"));
       const origen = req.headers.origin;
       if (req.method === "OPTIONS") return responder(req, res, 204);
       if (origen && origenes.length && !origenes.includes(origen)) return responder(req, res, 403, { error: "origen_no_permitido" });
       limpiar();
 
       if (ruta === "/" || ruta === "/salud") return responder(req, res, 200, { ok: true, servicio: "via-al-cielo-api" });
-      if (ruta === "/api/ranking" && req.method === "GET") return responder(req, res, 200, await topRanking());
+      if (ruta === "/api/ranking" && req.method === "GET") return responder(req, res, 200, await topRanking(juego));
       if (ruta === "/api/inicio" && req.method === "GET") return responder(req, res, 200, { token: nuevoToken() });
       if (ruta === "/api/ranking" && req.method === "POST") return await guardarPuntuacion(req, res);
       if (ruta === "/api/ranking" || ruta === "/api/inicio") return responder(req, res, 405, { error: "metodo_no_permitido" });
